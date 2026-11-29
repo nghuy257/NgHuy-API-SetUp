@@ -752,7 +752,6 @@ namespace NgHuyAPI
                     {
                         Log("Responses API: " + verified.CodexMessage + ".");
                     }
-                    await ShowKeyStatusAsync(key, version);
                 }
                 else
                 {
@@ -855,7 +854,6 @@ namespace NgHuyAPI
                     {
                         Log("Responses API: " + models.CodexMessage + ".");
                     }
-                    await ShowKeyStatusAsync(key);
                     if (_installMissing.Checked)
                     {
                         await OfferInstallAsync(setupClaudeCode, setupClaudeDesktop, setupCodexCli, setupChatGpt);
@@ -1008,7 +1006,6 @@ namespace NgHuyAPI
                 Log("Encrypted backup: " + applied.BackupDirectory);
 
                 await RefreshStatusCoreAsync();
-                await ShowKeyStatusAsync(key);
                 SetOverall("Setup complete", installSuccess ? Success : Warning);
                 string successMessage = BuildSetupCompleteMessage(
                     setupClaudeCode,
@@ -1082,33 +1079,6 @@ namespace NgHuyAPI
                 summary += " Run `codex` in a new terminal (" + codexModel + ").";
             }
             return summary;
-        }
-
-        /// <summary>Shows package, remaining credit and expiry of the key from the public check endpoint.</summary>
-        private Task ShowKeyStatusAsync(string key)
-        {
-            return ShowKeyStatusAsync(key, null);
-        }
-
-        private async Task ShowKeyStatusAsync(string key, int? expectedVersion)
-        {
-            try
-            {
-                KeyStatus status = await KeyStatusClient.CheckAsync(key);
-                if (status == null)
-                {
-                    return;
-                }
-                if (expectedVersion.HasValue && !IsAutoTestCurrent(expectedVersion.Value, key))
-                {
-                    return;
-                }
-                Log("Key status: " + status.ShortSummary + ".");
-                SetKeyState(status.ShortSummary, status.Active ? Success : Warning);
-            }
-            catch
-            {
-            }
         }
 
         private async Task InstallMissingAsync()

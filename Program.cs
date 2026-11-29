@@ -13,8 +13,8 @@ using System.Windows.Forms;
 [assembly: AssemblyCompany("NgHuy API")]
 [assembly: AssemblyProduct("NgHuy API")]
 [assembly: AssemblyCopyright("Copyright 2026")]
-[assembly: AssemblyVersion("1.2.4.0")]
-[assembly: AssemblyFileVersion("1.2.4.0")]
+[assembly: AssemblyVersion("1.2.5.0")]
+[assembly: AssemblyFileVersion("1.2.5.0")]
 
 namespace NgHuyAPI
 {
@@ -257,17 +257,6 @@ namespace NgHuyAPI
                 Stdout.WriteLine("Codex CLI / ChatGPT Desktop: configured");
             }
             Stdout.WriteLine("Credential: encrypted with Windows DPAPI");
-            try
-            {
-                KeyStatus status = await KeyStatusClient.CheckAsync(key);
-                if (status != null)
-                {
-                    Stdout.WriteLine("Key status: " + status.ShortSummary);
-                }
-            }
-            catch
-            {
-            }
             return 0;
         }
 
