@@ -1095,6 +1095,10 @@ namespace NgHuyAPI
             try
             {
                 KeyStatus status = await KeyStatusClient.CheckAsync(key);
+                if (status == null)
+                {
+                    return;
+                }
                 if (expectedVersion.HasValue && !IsAutoTestCurrent(expectedVersion.Value, key))
                 {
                     return;
@@ -1102,13 +1106,8 @@ namespace NgHuyAPI
                 Log("Key status: " + status.ShortSummary + ".");
                 SetKeyState(status.ShortSummary, status.Active ? Success : Warning);
             }
-            catch (Exception ex)
+            catch
             {
-                if (expectedVersion.HasValue && !IsAutoTestCurrent(expectedVersion.Value, key))
-                {
-                    return;
-                }
-                Log("Key status unavailable: " + ex.Message);
             }
         }
 

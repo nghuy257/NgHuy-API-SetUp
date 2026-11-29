@@ -9,22 +9,28 @@ using System.Threading.Tasks;
 
 namespace NgHuyAPI
 {
-    /// <summary>Live status of a key as reported by /api/public/check-key.</summary>
+    /// <summary>Live status of a key as reported by /api/usage/token, /v1/dashboard/billing, or /api/public/check-key.</summary>
     internal sealed class KeyStatus
     {
         internal string Status { get; set; }
         internal bool Active { get; set; }
         internal string Product { get; set; }
-        internal int UsedQuota { get; set; }
-        internal int RemainQuota { get; set; }
-        internal int TotalQuota { get; set; }
+        internal long UsedQuota { get; set; }
+        internal long RemainQuota { get; set; }
+        internal long TotalQuota { get; set; }
         internal bool UnlimitedQuota { get; set; }
         internal long ExpiredTime { get; set; }
+        internal string DisplaySummary { get; set; }
 
         internal string ShortSummary
         {
             get
             {
+                if (!string.IsNullOrWhiteSpace(DisplaySummary))
+                {
+                    return DisplaySummary;
+                }
+
                 List<string> parts = new List<string>();
                 parts.Add(PackageLabel(Product, TotalQuota, UnlimitedQuota));
                 if (!UnlimitedQuota)
@@ -44,7 +50,7 @@ namespace NgHuyAPI
             }
         }
 
-        internal static string PackageLabel(string product, int quota, bool unlimited)
+        internal static string PackageLabel(string product, long quota, bool unlimited)
         {
             string name = string.IsNullOrWhiteSpace(product) ? "key" : product.ToUpperInvariant();
             return name + " " + (unlimited ? "UNLIMITED" : QuotaLabel(quota));
@@ -88,7 +94,7 @@ namespace NgHuyAPI
         }
     }
 
-    /// <summary>Talks to the public (unauthenticated) key endpoints of the gateway.</summary>
+    /// <summary>Talks to the gateway key status / quota endpoints.</summary>
     internal static class KeyStatusClient
     {
         /// <summary>
@@ -128,38 +134,227 @@ namespace NgHuyAPI
 
         internal static async Task<KeyStatus> CheckAsync(string key)
         {
-            using (HttpClient client = CreateClient())
+            string trimmed = (key ?? string.Empty).Trim();
+            if (string.IsNullOrWhiteSpace(trimmed))
             {
-                Dictionary<string, object> payload = new Dictionary<string, object>();
-                payload["key"] = (key ?? string.Empty).Trim();
-                ApiEnvelope response = await PostAsync(client, AppPaths.ClaudeCodeBaseUrl + "/api/public/check-key", payload).ConfigureAwait(false);
-                if (!response.Success)
+                return null;
+            }
+
+            using (HttpClient client = CreateClient(trimmed))
+            {
+                KeyStatus usage = await TryGetTokenUsageAsync(client).ConfigureAwait(false);
+                if (usage != null)
                 {
-                    throw new InvalidOperationException(response.Message);
+                    return usage;
                 }
 
-                Dictionary<string, object> data = response.Data ?? new Dictionary<string, object>();
-                return new KeyStatus
+                KeyStatus billing = await TryGetBillingAsync(client).ConfigureAwait(false);
+                if (billing != null)
                 {
-                    Status = Str(data, "status"),
-                    Active = Bool(data, "active"),
-                    Product = Str(data, "product"),
-                    UsedQuota = Int(data, "used_quota"),
-                    RemainQuota = Int(data, "remain_quota"),
-                    TotalQuota = Int(data, "total_quota"),
-                    UnlimitedQuota = Bool(data, "unlimited_quota"),
-                    ExpiredTime = Long(data, "expired_time")
-                };
+                    return billing;
+                }
+
+                return await TryPublicCheckKeyAsync(client, trimmed).ConfigureAwait(false);
             }
         }
 
-        private static HttpClient CreateClient()
+        internal static KeyStatus ParseTokenUsage(string json)
+        {
+            return ParseTokenUsage(json, UtcNowUnixSeconds());
+        }
+
+        internal static KeyStatus ParseTokenUsage(string json, long nowUnixSeconds)
+        {
+            Dictionary<string, object> root = Json.DeserializeDictionary(json);
+            bool ok = Bool(root, "code") || Bool(root, "success");
+            Dictionary<string, object> data = Json.AsDictionary(Get(root, "data"));
+            if (data == null || (!ok && !string.Equals(Str(data, "object"), "token_usage", StringComparison.OrdinalIgnoreCase)))
+            {
+                return null;
+            }
+
+            long totalUsed = Long(data, "total_used");
+            long totalAvailable = Long(data, "total_available");
+            long totalGranted = Long(data, "total_granted");
+            if (totalGranted <= 0 && (totalAvailable > 0 || totalUsed > 0))
+            {
+                totalGranted = totalUsed + totalAvailable;
+            }
+            bool unlimited = Bool(data, "unlimited_quota");
+            long expiresAt = Long(data, "expires_at");
+            bool expired = expiresAt > 0 && expiresAt <= nowUnixSeconds;
+            bool exhausted = !unlimited && totalAvailable <= 0 && totalGranted > 0;
+            bool active = !expired && !exhausted;
+            string name = Str(data, "name").Trim();
+            if (name.Length > 18)
+            {
+                name = name.Substring(0, 18);
+            }
+
+            return new KeyStatus
+            {
+                Status = expired ? "expired" : exhausted ? "exhausted" : "active",
+                Active = active,
+                Product = string.IsNullOrWhiteSpace(name) ? "key" : name,
+                UsedQuota = totalUsed,
+                RemainQuota = totalAvailable,
+                TotalQuota = totalGranted,
+                UnlimitedQuota = unlimited,
+                ExpiredTime = expiresAt
+            };
+        }
+
+        internal static KeyStatus ParseBilling(string subscriptionJson, string usageJson, long nowUnixSeconds)
+        {
+            Dictionary<string, object> sub = Json.DeserializeDictionary(subscriptionJson);
+            double limitUsd = Double(sub, "hard_limit_usd");
+            if (limitUsd <= 0)
+            {
+                limitUsd = Double(sub, "system_hard_limit_usd");
+            }
+            long accessUntil = Long(sub, "access_until");
+            bool unlimited = limitUsd >= 100000000d;
+            if (!unlimited && limitUsd <= 0 && accessUntil <= 0)
+            {
+                return null;
+            }
+
+            double usedUsd = 0;
+            if (!string.IsNullOrWhiteSpace(usageJson))
+            {
+                try
+                {
+                    Dictionary<string, object> usage = Json.DeserializeDictionary(usageJson);
+                    usedUsd = Double(usage, "total_usage") / 100d;
+                }
+                catch
+                {
+                }
+            }
+
+            double remainUsd = Math.Max(0d, limitUsd - usedUsd);
+            bool expired = accessUntil > 0 && accessUntil <= nowUnixSeconds;
+            bool exhausted = !unlimited && limitUsd > 0 && remainUsd <= 0d;
+            bool active = !expired && !exhausted;
+
+            List<string> parts = new List<string>();
+            parts.Add(unlimited ? "KEY UNLIMITED" : "KEY $" + limitUsd.ToString("0.##", CultureInfo.InvariantCulture));
+            if (!unlimited)
+            {
+                parts.Add("left $" + remainUsd.ToString("0.##", CultureInfo.InvariantCulture));
+            }
+            string expiry = KeyStatus.ExpiryLabel(accessUntil);
+            if (!string.IsNullOrEmpty(expiry))
+            {
+                parts.Add("until " + expiry);
+            }
+            if (!active)
+            {
+                parts.Add(expired ? "expired" : "exhausted");
+            }
+
+            return new KeyStatus
+            {
+                Status = expired ? "expired" : exhausted ? "exhausted" : "active",
+                Active = active,
+                Product = "key",
+                UnlimitedQuota = unlimited,
+                ExpiredTime = accessUntil,
+                DisplaySummary = string.Join(" | ", parts.ToArray())
+            };
+        }
+
+        private static async Task<KeyStatus> TryGetTokenUsageAsync(HttpClient client)
+        {
+            try
+            {
+                using (HttpResponseMessage response = await client.GetAsync(AppPaths.ClaudeCodeBaseUrl + "/api/usage/token").ConfigureAwait(false))
+                {
+                    if (!response.IsSuccessStatusCode)
+                    {
+                        return null;
+                    }
+                    string body = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+                    return ParseTokenUsage(body);
+                }
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private static async Task<KeyStatus> TryGetBillingAsync(HttpClient client)
+        {
+            try
+            {
+                using (HttpResponseMessage subResponse = await client.GetAsync(AppPaths.BaseUrl + "/dashboard/billing/subscription").ConfigureAwait(false))
+                {
+                    if (!subResponse.IsSuccessStatusCode)
+                    {
+                        return null;
+                    }
+                    string subBody = await subResponse.Content.ReadAsStringAsync().ConfigureAwait(false);
+                    string usageBody = null;
+                    try
+                    {
+                        using (HttpResponseMessage usageResponse = await client.GetAsync(AppPaths.BaseUrl + "/dashboard/billing/usage").ConfigureAwait(false))
+                        {
+                            if (usageResponse.IsSuccessStatusCode)
+                            {
+                                usageBody = await usageResponse.Content.ReadAsStringAsync().ConfigureAwait(false);
+                            }
+                        }
+                    }
+                    catch
+                    {
+                    }
+                    return ParseBilling(subBody, usageBody, UtcNowUnixSeconds());
+                }
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private static async Task<KeyStatus> TryPublicCheckKeyAsync(HttpClient client, string key)
+        {
+            Dictionary<string, object> payload = new Dictionary<string, object>();
+            payload["key"] = key;
+            ApiEnvelope response = await PostAsync(client, AppPaths.ClaudeCodeBaseUrl + "/api/public/check-key", payload).ConfigureAwait(false);
+            if (!response.Success)
+            {
+                return null;
+            }
+
+            Dictionary<string, object> data = response.Data ?? new Dictionary<string, object>();
+            return new KeyStatus
+            {
+                Status = Str(data, "status"),
+                Active = Bool(data, "active"),
+                Product = Str(data, "product"),
+                UsedQuota = Long(data, "used_quota"),
+                RemainQuota = Long(data, "remain_quota"),
+                TotalQuota = Long(data, "total_quota"),
+                UnlimitedQuota = Bool(data, "unlimited_quota"),
+                ExpiredTime = Long(data, "expired_time")
+            };
+        }
+
+        private static HttpClient CreateClient(string key)
         {
             HttpClient client = new HttpClient();
             client.Timeout = TimeSpan.FromSeconds(30);
+            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", key);
             client.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
             client.DefaultRequestHeaders.Add("User-Agent", "NgHuyAPI/1.2");
             return client;
+        }
+
+        private static long UtcNowUnixSeconds()
+        {
+            return (long)(DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds;
         }
 
         private static async Task<ApiEnvelope> PostAsync(HttpClient client, string url, Dictionary<string, object> payload)
@@ -170,6 +365,12 @@ namespace NgHuyAPI
                 using (StringContent content = new StringContent(Json.Serialize(payload), Encoding.UTF8, "application/json"))
                 using (HttpResponseMessage response = await client.PostAsync(url, content).ConfigureAwait(false))
                 {
+                    if (!response.IsSuccessStatusCode)
+                    {
+                        envelope.Message = "Gateway returned HTTP " + ((int)response.StatusCode).ToString(CultureInfo.InvariantCulture);
+                        return envelope;
+                    }
+
                     string body = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
                     Dictionary<string, object> root;
                     try
@@ -223,18 +424,17 @@ namespace NgHuyAPI
             return value != null && bool.TryParse(Convert.ToString(value, CultureInfo.InvariantCulture), out parsed) && parsed;
         }
 
-        private static int Int(Dictionary<string, object> values, string name)
+        private static double Double(Dictionary<string, object> values, string name)
         {
-            long value = Long(values, name);
-            if (value > int.MaxValue)
+            object value = Get(values, name);
+            if (value == null)
             {
-                return int.MaxValue;
+                return 0d;
             }
-            if (value < int.MinValue)
-            {
-                return int.MinValue;
-            }
-            return (int)value;
+            double parsed;
+            return double.TryParse(Convert.ToString(value, CultureInfo.InvariantCulture), NumberStyles.Any, CultureInfo.InvariantCulture, out parsed)
+                ? parsed
+                : 0d;
         }
 
         private static long Long(Dictionary<string, object> values, string name)

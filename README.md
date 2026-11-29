@@ -29,7 +29,7 @@ Sau lần mở giao diện đầu tiên, ứng dụng đăng ký giao thức `ng
 
 - API tương thích OpenAI / Codex: `https://api.nghuy.tech/v1`.
 - URL gốc cho Claude: `https://api.nghuy.tech`.
-- Xem thông tin key: `/api/public/check-key` (chỉ hoạt động nếu server triển khai endpoint này).
+- Xem thông tin key / số dư: `/api/usage/token` (New API), dự phòng `/v1/dashboard/billing/subscription` và `/api/public/check-key` (tự bỏ qua nếu server không hỗ trợ).
 
 ## Dòng lệnh
 

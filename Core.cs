@@ -3025,6 +3025,19 @@ namespace NgHuyAPI
             Assert(KeyStatus.QuotaLabel(2500000000L) == "2.5B", "Quota label B");
             Assert(KeyStatus.PackageLabel("gpt", 50000000, false) == "GPT 50M", "Package label");
             Assert(KeyStatus.PackageLabel("claude", 0, true) == "CLAUDE UNLIMITED", "Unlimited label");
+            KeyStatus usage = KeyStatusClient.ParseTokenUsage(
+                "{\"code\":true,\"message\":\"ok\",\"data\":{\"object\":\"token_usage\",\"name\":\"claude\",\"total_granted\":50000000,\"total_used\":1000000,\"total_available\":49000000,\"unlimited_quota\":false,\"expires_at\":2000000000}}",
+                1900000000);
+            Assert(usage != null && usage.Active && usage.TotalQuota == 50000000 && usage.RemainQuota == 49000000 && usage.ShortSummary.StartsWith("CLAUDE 50M | left 49M"), "New API token usage parsing");
+            KeyStatus unlimitedUsage = KeyStatusClient.ParseTokenUsage(
+                "{\"code\":true,\"data\":{\"object\":\"token_usage\",\"name\":\"\",\"total_granted\":0,\"total_used\":5000,\"total_available\":0,\"unlimited_quota\":true,\"expires_at\":0}}",
+                1900000000);
+            Assert(unlimitedUsage != null && unlimitedUsage.Active && unlimitedUsage.UnlimitedQuota && unlimitedUsage.ShortSummary == "KEY UNLIMITED", "New API unlimited token usage");
+            KeyStatus billing = KeyStatusClient.ParseBilling(
+                "{\"hard_limit_usd\":100,\"access_until\":0}",
+                "{\"total_usage\":450}",
+                1900000000);
+            Assert(billing != null && billing.Active && billing.ShortSummary == "KEY $100 | left $95.5", "Billing fallback parsing");
             Assert(ConfigManager.PrettyModelName("gpt-6.1-sol") == "GPT-6.1-Sol", "Pretty model name");
 
             // Catalog: bundled knows gpt-5.6-sol only; the gateway also offers gpt-6.1-sol, which
