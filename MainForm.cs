@@ -28,19 +28,20 @@ namespace NgHuyAPI
 
         private TextBox _keyBox;
         private CheckBox _showKey;
-        private CheckBox _setupClaude;
-        private CheckBox _setupCodex;
         private CheckBox _installMissing;
         private ComboBox _claudeModel;
         private ComboBox _codexModel;
         private Button _testButton;
         private Button _setupButton;
         private Button _installButton;
+        private Button _installMissingClientsButton;
         private Button _restoreButton;
         private Button _resetButton;
         private Button _refreshButton;
         private Button _clearLogButton;
+        private TableLayoutPanel _clientActionsBar;
         private Label _keyState;
+        private Label _selectedTargetsLabel;
         private Label _overallState;
         private ProgressBar _progress;
         private RichTextBox _log;
@@ -48,6 +49,13 @@ namespace NgHuyAPI
         private StatusDisplay _codexStatus;
         private StatusDisplay _claudeDesktopStatus;
         private StatusDisplay _chatGptStatus;
+        private ClientStatus _lastDetection;
+        private List<string> _lastModels;
+        private Timer _modelLoadTimer;
+        private int _modelLoadVersion;
+        private string _loadedModelsKey;
+        private bool _updatingTargets;
+        private bool _targetsManuallyChanged;
         private bool _busy;
         private readonly string _initialInput;
 
@@ -61,8 +69,8 @@ namespace NgHuyAPI
             _initialInput = string.IsNullOrWhiteSpace(initialInput) ? null : initialInput.Trim();
             Text = "NgHuy API";
             StartPosition = FormStartPosition.CenterScreen;
-            MinimumSize = new Size(860, 680);
-            ClientSize = new Size(940, 720);
+            MinimumSize = new Size(900, 680);
+            ClientSize = new Size(980, 720);
             BackColor = Canvas;
             Font = new Font("Segoe UI", 9F, FontStyle.Regular, GraphicsUnit.Point);
             AutoScaleMode = AutoScaleMode.Dpi;
@@ -76,9 +84,28 @@ namespace NgHuyAPI
             {
             }
 
+            _modelLoadTimer = new Timer();
+            _modelLoadTimer.Interval = 400;
+            _modelLoadTimer.Tick += async delegate
+            {
+                _modelLoadTimer.Stop();
+                await AutoTestKeyAsync(false);
+            };
+
             BuildInterface();
             WireEvents();
             UpdateTargetControls();
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing && _modelLoadTimer != null)
+            {
+                _modelLoadTimer.Stop();
+                _modelLoadTimer.Dispose();
+                _modelLoadTimer = null;
+            }
+            base.Dispose(disposing);
         }
 
         private void BuildInterface()
@@ -94,7 +121,7 @@ namespace NgHuyAPI
             workspace.Padding = new Padding(20, 18, 20, 20);
             workspace.ColumnCount = 2;
             workspace.RowCount = 2;
-            workspace.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 260F));
+            workspace.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 300F));
             workspace.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
             workspace.RowStyles.Add(new RowStyle(SizeType.Percent, 64F));
             workspace.RowStyles.Add(new RowStyle(SizeType.Percent, 36F));
@@ -195,7 +222,24 @@ namespace NgHuyAPI
 
             layout.RowCount = rows.Count + 3;
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 40F));
-            layout.Controls.Add(SectionHeading("Clients"), 0, 0);
+
+            TableLayoutPanel headingRow = new TableLayoutPanel();
+            headingRow.Dock = DockStyle.Fill;
+            headingRow.ColumnCount = 2;
+            headingRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
+            headingRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50F));
+            headingRow.Margin = new Padding(0);
+            headingRow.Controls.Add(SectionHeading("Clients"), 0, 0);
+
+            Label selectHint = new Label();
+            selectHint.Dock = DockStyle.Fill;
+            selectHint.TextAlign = ContentAlignment.MiddleRight;
+            selectHint.Font = new Font("Segoe UI", 8F, FontStyle.Regular, GraphicsUnit.Point);
+            selectHint.ForeColor = Muted;
+            selectHint.Text = "Tick to select";
+            headingRow.Controls.Add(selectHint, 1, 0);
+            layout.Controls.Add(headingRow, 0, 0);
+
             int row = 1;
             foreach (StatusDisplay display in rows)
             {
@@ -206,10 +250,26 @@ namespace NgHuyAPI
             row++;
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 40F));
 
+            _clientActionsBar = new TableLayoutPanel();
+            _clientActionsBar.Dock = DockStyle.Fill;
+            _clientActionsBar.ColumnCount = 2;
+            _clientActionsBar.RowCount = 1;
+            _clientActionsBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 0F));
+            _clientActionsBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
+            _clientActionsBar.Margin = new Padding(0, 4, 0, 0);
+
+            _installMissingClientsButton = MakeButton("Install missing", ButtonKind.Primary);
+            _installMissingClientsButton.Dock = DockStyle.Fill;
+            _installMissingClientsButton.Margin = new Padding(0, 0, 6, 0);
+            _installMissingClientsButton.Visible = false;
+            _clientActionsBar.Controls.Add(_installMissingClientsButton, 0, 0);
+
             _refreshButton = MakeButton("Refresh status", ButtonKind.Neutral);
             _refreshButton.Dock = DockStyle.Fill;
-            _refreshButton.Margin = new Padding(0, 4, 0, 0);
-            layout.Controls.Add(_refreshButton, 0, row);
+            _refreshButton.Margin = new Padding(0);
+            _clientActionsBar.Controls.Add(_refreshButton, 1, 0);
+
+            layout.Controls.Add(_clientActionsBar, 0, row);
 
             panel.Controls.Add(layout);
             return panel;
@@ -312,39 +372,14 @@ namespace NgHuyAPI
             models.Controls.Add(_codexModel, 1, 1);
             layout.Controls.Add(models, 0, 3);
 
-            TableLayoutPanel targets = new TableLayoutPanel();
-            targets.Dock = DockStyle.Fill;
-            targets.ColumnCount = 3;
-            targets.RowCount = 1;
-            targets.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 62F));
-            targets.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 105F));
-            targets.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
-            targets.Margin = new Padding(0);
-
-            Label targetLabel = FieldLabel("Set up");
-            targets.Controls.Add(targetLabel, 0, 0);
-
-            _setupClaude = new CheckBox();
-            _setupClaude.Dock = DockStyle.Fill;
-            _setupClaude.Text = "Claude";
-            _setupClaude.Checked = ClaudeEnabled;
-            _setupClaude.Visible = ClaudeEnabled;
-            _setupClaude.ForeColor = Ink;
-            _setupClaude.Margin = new Padding(0, 3, 8, 0);
-            targets.Controls.Add(_setupClaude, 1, 0);
-            if (!ClaudeEnabled)
-            {
-                targets.ColumnStyles[1].Width = 0F;
-            }
-
-            _setupCodex = new CheckBox();
-            _setupCodex.Dock = DockStyle.Fill;
-            _setupCodex.Text = ClaudeEnabled ? "Codex / ChatGPT" : "Codex CLI + ChatGPT app";
-            _setupCodex.Checked = true;
-            _setupCodex.ForeColor = Ink;
-            _setupCodex.Margin = new Padding(0, 3, 0, 0);
-            targets.Controls.Add(_setupCodex, 2, 0);
-            layout.Controls.Add(targets, 0, 4);
+            _selectedTargetsLabel = new Label();
+            _selectedTargetsLabel.Dock = DockStyle.Fill;
+            _selectedTargetsLabel.AutoEllipsis = true;
+            _selectedTargetsLabel.TextAlign = ContentAlignment.MiddleLeft;
+            _selectedTargetsLabel.Font = new Font("Segoe UI", 8.5F, FontStyle.Regular, GraphicsUnit.Point);
+            _selectedTargetsLabel.ForeColor = Ink;
+            _selectedTargetsLabel.Margin = new Padding(0, 3, 0, 0);
+            layout.Controls.Add(_selectedTargetsLabel, 0, 4);
 
             _installMissing = new CheckBox();
             _installMissing.Dock = DockStyle.Fill;
@@ -354,7 +389,7 @@ namespace NgHuyAPI
             _installMissing.Margin = new Padding(0, 5, 0, 0);
             layout.Controls.Add(_installMissing, 0, 5);
 
-            Label hint = FieldLabel("GPT keys and GEMINI (Antigravity) keys both work here: Codex is set up with the best model your key has.");
+            Label hint = FieldLabel("Tick tools in Clients on the left to choose what to configure. Claude, GPT, and Gemini keys are all supported.");
             hint.Font = new Font("Segoe UI", 8.2F, FontStyle.Regular, GraphicsUnit.Point);
             hint.TextAlign = ContentAlignment.TopLeft;
             layout.Controls.Add(hint, 0, 6);
@@ -461,10 +496,11 @@ namespace NgHuyAPI
                 {
                     _keyBox.Text = _initialInput;
                     _keyBox.SelectionStart = _keyBox.TextLength;
+                    _modelLoadTimer.Stop();
                     SetKeyState("Key from link", Success);
                     Log("Opened from link with an API key.");
                 }
-                await RefreshStatusAsync();
+                await RefreshStatusAsync(_initialInput == null);
                 if (_initialInput != null)
                 {
                     await SetupSelectedAsync();
@@ -480,13 +516,33 @@ namespace NgHuyAPI
             {
                 if (!_busy)
                 {
-                    SetKeyState("Not tested", Muted);
+                    _modelLoadVersion++;
+                    _modelLoadTimer.Stop();
+                    string key = _keyBox.Text.Trim();
+                    if (!string.Equals(key, _loadedModelsKey, StringComparison.Ordinal))
+                    {
+                        _loadedModelsKey = null;
+                        _lastModels = null;
+                        ClearModels();
+                    }
+                    if (LooksLikeApiKey(key))
+                    {
+                        SetKeyState("Testing key...", Muted);
+                        _modelLoadTimer.Start();
+                    }
+                    else
+                    {
+                        SetKeyState("Not tested", Muted);
+                    }
                 }
             };
 
-            _setupClaude.CheckedChanged += delegate { UpdateTargetControls(); };
-            _setupCodex.CheckedChanged += delegate { UpdateTargetControls(); };
-            _refreshButton.Click += async delegate { await RefreshStatusAsync(); };
+            WireClientRow(_claudeCodeStatus, "Claude Code");
+            WireClientRow(_codexStatus, "Codex CLI");
+            WireClientRow(_claudeDesktopStatus, "Claude Desktop");
+            WireClientRow(_chatGptStatus, "ChatGPT app");
+            _installMissingClientsButton.Click += async delegate { await InstallMissingClientsAsync(); };
+            _refreshButton.Click += async delegate { await RefreshStatusAsync(true); };
             _testButton.Click += async delegate { await TestKeyAsync(); };
             _setupButton.Click += async delegate { await SetupSelectedAsync(); };
             _installButton.Click += async delegate { await InstallMissingAsync(); };
@@ -504,6 +560,52 @@ namespace NgHuyAPI
             };
         }
 
+        private void WireClientRow(StatusDisplay row, string clientName)
+        {
+            row.SelectionChanged += delegate
+            {
+                if (!_updatingTargets)
+                {
+                    _targetsManuallyChanged = true;
+                }
+                UpdateTargetControls();
+            };
+            row.InstallRequested += async delegate
+            {
+                await InstallSingleClientAsync(clientName);
+            };
+        }
+
+        private bool SelectedClaudeCode
+        {
+            get { return ClaudeEnabled && _claudeCodeStatus != null && _claudeCodeStatus.Selected; }
+        }
+
+        private bool SelectedClaudeDesktop
+        {
+            get { return ClaudeEnabled && _claudeDesktopStatus != null && _claudeDesktopStatus.Selected; }
+        }
+
+        private bool SelectedCodexCli
+        {
+            get { return _codexStatus != null && _codexStatus.Selected; }
+        }
+
+        private bool SelectedChatGpt
+        {
+            get { return _chatGptStatus != null && _chatGptStatus.Selected; }
+        }
+
+        private bool SelectedClaude
+        {
+            get { return SelectedClaudeCode || SelectedClaudeDesktop; }
+        }
+
+        private bool SelectedCodex
+        {
+            get { return SelectedCodexCli || SelectedChatGpt; }
+        }
+
         private void LoadExistingCredential()
         {
             string key = ConfigManager.FindExistingKey();
@@ -511,14 +613,21 @@ namespace NgHuyAPI
             {
                 _keyBox.Text = key;
                 _keyBox.SelectionStart = _keyBox.TextLength;
+                _modelLoadTimer.Stop();
                 SetKeyState(CredentialStore.Exists ? "Saved key loaded" : "Existing key found", Success);
             }
         }
 
         private void LoadConfiguredModels()
         {
-            LoadConfiguredModel(_claudeModel, ConfigManager.GetConfiguredClaudeModel());
-            LoadConfiguredModel(_codexModel, ConfigManager.GetConfiguredCodexModel());
+            if (ConfigManager.IsClaudeConfigured())
+            {
+                LoadConfiguredModel(_claudeModel, ConfigManager.GetConfiguredClaudeModel());
+            }
+            if (ConfigManager.IsCodexConfigured())
+            {
+                LoadConfiguredModel(_codexModel, ConfigManager.GetConfiguredCodexModel());
+            }
         }
 
         private static void LoadConfiguredModel(ComboBox combo, string model)
@@ -532,6 +641,136 @@ namespace NgHuyAPI
             combo.SelectedIndex = 0;
         }
 
+        private static bool LooksLikeApiKey(string key)
+        {
+            return !string.IsNullOrWhiteSpace(key) && key.Trim().Length >= 12;
+        }
+
+        private bool IsAutoTestCurrent(int version, string key)
+        {
+            return !IsDisposed &&
+                   version == _modelLoadVersion &&
+                   !_busy &&
+                   string.Equals(_keyBox.Text.Trim(), key, StringComparison.Ordinal);
+        }
+
+        private async Task AutoTestKeyAsync(bool force)
+        {
+            if (_busy)
+            {
+                return;
+            }
+
+            string key = _keyBox.Text.Trim();
+            if (!LooksLikeApiKey(key))
+            {
+                return;
+            }
+            if (!force && string.Equals(key, _loadedModelsKey, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            int version = ++_modelLoadVersion;
+            SetKeyState("Checking models...", Muted);
+            try
+            {
+                Log("Checking available models...");
+                GatewayCheckResult models = await GatewayClient.CheckAsync(key, null, null, false);
+                if (!IsAutoTestCurrent(version, key))
+                {
+                    return;
+                }
+
+                if (!models.ModelsOk)
+                {
+                    ClearModels();
+                    _loadedModelsKey = null;
+                    SetKeyState("Connection failed", Accent);
+                    Log("Gateway check failed: " + models.ModelsMessage);
+                    return;
+                }
+
+                _loadedModelsKey = key;
+                _lastModels = models.Models.ToList();
+                PopulateModels(models.Models);
+                SyncAutoSelection();
+                Log(models.ModelsMessage + ".");
+
+                bool setupClaude = SelectedClaude;
+                bool setupCodex = SelectedCodex;
+                if (!setupClaude && !setupCodex)
+                {
+                    SetKeyState(models.ModelsMessage, Muted);
+                    return;
+                }
+
+                string claude = setupClaude
+                    ? SelectedModel(_claudeModel, ModelSelector.PickClaude(models.Models))
+                    : null;
+                string codex = setupCodex
+                    ? SelectedModel(_codexModel, ModelSelector.PickCodex(models.Models))
+                    : null;
+                SetKeyState("Testing key...", Muted);
+                Log(setupClaude && setupCodex
+                    ? "Testing Messages and Responses endpoints..."
+                    : setupClaude
+                        ? "Testing the Messages endpoint..."
+                        : "Testing the Responses endpoint...");
+
+                GatewayCheckResult verified = await GatewayClient.FindCompatibleModelsAsync(
+                    key,
+                    models.Models,
+                    claude,
+                    codex,
+                    setupClaude,
+                    setupCodex);
+                if (!IsAutoTestCurrent(version, key))
+                {
+                    return;
+                }
+
+                if (setupClaude &&
+                    string.Equals(Convert.ToString(_claudeModel.SelectedItem), claude, StringComparison.OrdinalIgnoreCase))
+                {
+                    SelectComboValue(_claudeModel, verified.ClaudeModel);
+                }
+                if (setupCodex &&
+                    string.Equals(Convert.ToString(_codexModel.SelectedItem), codex, StringComparison.OrdinalIgnoreCase))
+                {
+                    SelectComboValue(_codexModel, verified.CodexModel);
+                }
+
+                if (verified.AllOk)
+                {
+                    SetKeyState("Key verified", Success);
+                    if (setupClaude)
+                    {
+                        Log("Claude API: " + verified.ClaudeMessage + ".");
+                    }
+                    if (setupCodex)
+                    {
+                        Log("Responses API: " + verified.CodexMessage + ".");
+                    }
+                    await ShowKeyStatusAsync(key, version);
+                }
+                else
+                {
+                    SetKeyState("Protocol test failed", Accent);
+                    Log("Protocol test failed: " + verified.Summary);
+                }
+            }
+            catch (Exception ex)
+            {
+                if (!IsAutoTestCurrent(version, key))
+                {
+                    return;
+                }
+                SetKeyState("Connection failed", Accent);
+                Log("Gateway check failed: " + ex.Message);
+            }
+        }
+
         private async Task<GatewayCheckResult> TestKeyAsync()
         {
             if (_busy)
@@ -539,9 +778,7 @@ namespace NgHuyAPI
                 return null;
             }
 
-            bool setupClaude = _setupClaude.Checked;
-            bool setupCodex = _setupCodex.Checked;
-            if (!setupClaude && !setupCodex)
+            if (!SelectedClaude && !SelectedCodex)
             {
                 MessageBox.Show(this, NothingSelectedMessage, "Nothing selected", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return null;
@@ -568,9 +805,18 @@ namespace NgHuyAPI
                     return models;
                 }
 
+                _loadedModelsKey = key;
+                _lastModels = models.Models.ToList();
                 PopulateModels(models.Models);
+                SyncAutoSelection();
                 Log(models.ModelsMessage + ".");
 
+                bool setupClaudeCode = SelectedClaudeCode;
+                bool setupClaudeDesktop = SelectedClaudeDesktop;
+                bool setupCodexCli = SelectedCodexCli;
+                bool setupChatGpt = SelectedChatGpt;
+                bool setupClaude = setupClaudeCode || setupClaudeDesktop;
+                bool setupCodex = setupCodexCli || setupChatGpt;
                 string claude = setupClaude
                     ? SelectedModel(_claudeModel, ModelSelector.PickClaude(models.Models))
                     : null;
@@ -612,7 +858,7 @@ namespace NgHuyAPI
                     await ShowKeyStatusAsync(key);
                     if (_installMissing.Checked)
                     {
-                        await OfferInstallAsync(setupClaude, setupCodex);
+                        await OfferInstallAsync(setupClaudeCode, setupClaudeDesktop, setupCodexCli, setupChatGpt);
                     }
                 }
                 else
@@ -644,9 +890,7 @@ namespace NgHuyAPI
                 return;
             }
 
-            bool setupClaude = _setupClaude.Checked;
-            bool setupCodex = _setupCodex.Checked;
-            if (!setupClaude && !setupCodex)
+            if (!SelectedClaude && !SelectedCodex)
             {
                 MessageBox.Show(this, NothingSelectedMessage, "Nothing selected", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
@@ -669,8 +913,17 @@ namespace NgHuyAPI
                 {
                     throw new InvalidOperationException(first.ModelsMessage);
                 }
+                _loadedModelsKey = key;
+                _lastModels = first.Models.ToList();
                 PopulateModels(first.Models);
+                SyncAutoSelection();
 
+                bool setupClaudeCode = SelectedClaudeCode;
+                bool setupClaudeDesktop = SelectedClaudeDesktop;
+                bool setupCodexCli = SelectedCodexCli;
+                bool setupChatGpt = SelectedChatGpt;
+                bool setupClaude = setupClaudeCode || setupClaudeDesktop;
+                bool setupCodex = setupCodexCli || setupChatGpt;
                 string claude = setupClaude
                     ? SelectedModel(_claudeModel, ModelSelector.PickClaude(first.Models))
                     : null;
@@ -717,7 +970,7 @@ namespace NgHuyAPI
                 bool installSuccess = true;
                 if (_installMissing.Checked)
                 {
-                    installSuccess = await OfferInstallAsync(setupClaude, setupCodex);
+                    installSuccess = await OfferInstallAsync(setupClaudeCode, setupClaudeDesktop, setupCodexCli, setupChatGpt);
                 }
 
                 Log("Writing encrypted credential and client configuration...");
@@ -728,28 +981,41 @@ namespace NgHuyAPI
                         claude,
                         codex,
                         check.Models,
-                        setupClaude,
+                        setupClaudeCode,
+                        setupClaudeDesktop,
                         setupCodex);
                 });
-                if (setupClaude)
+                if (setupClaudeCode)
                 {
                     Log("Claude Code configured.");
+                }
+                if (setupClaudeDesktop)
+                {
                     Log("Claude Desktop: " + applied.ClaudeDesktopMessage);
                 }
-                if (setupCodex)
+                if (setupCodexCli && setupChatGpt)
                 {
                     Log("Codex CLI and ChatGPT Codex mode configured.");
+                }
+                else if (setupCodexCli)
+                {
+                    Log("Codex CLI configured (shared with ChatGPT Codex mode).");
+                }
+                else if (setupChatGpt)
+                {
+                    Log("ChatGPT Codex mode configured (shared with Codex CLI).");
                 }
                 Log("Encrypted backup: " + applied.BackupDirectory);
 
                 await RefreshStatusCoreAsync();
                 await ShowKeyStatusAsync(key);
                 SetOverall("Setup complete", installSuccess ? Success : Warning);
-                string successMessage = setupClaude && setupCodex
-                    ? "Setup completed. Restart Claude Desktop and ChatGPT before using the new configuration."
-                    : setupClaude
-                        ? "Claude setup completed. Restart Claude Desktop before using the new configuration."
-                        : "Codex setup completed (" + codex + "). Open the ChatGPT app or run `codex` in a new terminal.";
+                string successMessage = BuildSetupCompleteMessage(
+                    setupClaudeCode,
+                    setupClaudeDesktop,
+                    setupCodexCli,
+                    setupChatGpt,
+                    codex);
                 MessageBox.Show(
                     this,
                     installSuccess
@@ -771,17 +1037,77 @@ namespace NgHuyAPI
             }
         }
 
+        private static string BuildSetupCompleteMessage(
+            bool claudeCode,
+            bool claudeDesktop,
+            bool codexCli,
+            bool chatGpt,
+            string codexModel)
+        {
+            List<string> configured = new List<string>();
+            if (claudeCode)
+            {
+                configured.Add("Claude Code");
+            }
+            if (claudeDesktop)
+            {
+                configured.Add("Claude Desktop");
+            }
+            if (codexCli)
+            {
+                configured.Add("Codex CLI");
+            }
+            if (chatGpt)
+            {
+                configured.Add("ChatGPT app");
+            }
+
+            List<string> restart = new List<string>();
+            if (claudeDesktop)
+            {
+                restart.Add("Claude Desktop");
+            }
+            if (chatGpt)
+            {
+                restart.Add("ChatGPT");
+            }
+
+            string summary = "Setup completed for " + string.Join(", ", configured.ToArray()) + ".";
+            if (restart.Count > 0)
+            {
+                summary += " Restart " + string.Join(" and ", restart.ToArray()) + " before using the new configuration.";
+            }
+            else if (codexCli && !string.IsNullOrWhiteSpace(codexModel))
+            {
+                summary += " Run `codex` in a new terminal (" + codexModel + ").";
+            }
+            return summary;
+        }
+
         /// <summary>Shows package, remaining credit and expiry of the key from the public check endpoint.</summary>
-        private async Task ShowKeyStatusAsync(string key)
+        private Task ShowKeyStatusAsync(string key)
+        {
+            return ShowKeyStatusAsync(key, null);
+        }
+
+        private async Task ShowKeyStatusAsync(string key, int? expectedVersion)
         {
             try
             {
                 KeyStatus status = await KeyStatusClient.CheckAsync(key);
+                if (expectedVersion.HasValue && !IsAutoTestCurrent(expectedVersion.Value, key))
+                {
+                    return;
+                }
                 Log("Key status: " + status.ShortSummary + ".");
                 SetKeyState(status.ShortSummary, status.Active ? Success : Warning);
             }
             catch (Exception ex)
             {
+                if (expectedVersion.HasValue && !IsAutoTestCurrent(expectedVersion.Value, key))
+                {
+                    return;
+                }
                 Log("Key status unavailable: " + ex.Message);
             }
         }
@@ -793,9 +1119,11 @@ namespace NgHuyAPI
                 return;
             }
 
-            bool installClaude = _setupClaude.Checked;
-            bool installCodex = _setupCodex.Checked;
-            if (!installClaude && !installCodex)
+            bool installClaudeCode = SelectedClaudeCode;
+            bool installClaudeDesktop = SelectedClaudeDesktop;
+            bool installCodexCli = SelectedCodexCli;
+            bool installChatGpt = SelectedChatGpt;
+            if (!installClaudeCode && !installClaudeDesktop && !installCodexCli && !installChatGpt)
             {
                 MessageBox.Show(this, NothingSelectedMessage, "Nothing selected", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
@@ -804,7 +1132,7 @@ namespace NgHuyAPI
             SetBusy(true, "Installing missing clients...");
             try
             {
-                bool ok = await OfferInstallAsync(installClaude, installCodex);
+                bool ok = await OfferInstallAsync(installClaudeCode, installClaudeDesktop, installCodexCli, installChatGpt);
                 SetOverall(ok ? "Clients ready" : "Installation incomplete", ok ? Success : Warning);
             }
             catch (Exception ex)
@@ -818,28 +1146,124 @@ namespace NgHuyAPI
             }
         }
 
+        private async Task InstallMissingClientsAsync()
+        {
+            if (_busy)
+            {
+                return;
+            }
+
+            SetBusy(true, "Installing missing clients...");
+            try
+            {
+                bool ok = await OfferInstallAsync(ClaudeEnabled, ClaudeEnabled, true, true);
+                SetOverall(ok ? "Clients ready" : "Installation incomplete", ok ? Success : Warning);
+            }
+            catch (Exception ex)
+            {
+                Log("Installation failed: " + ex.Message);
+                MessageBox.Show(this, ex.Message, "Installation failed", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+            finally
+            {
+                SetBusy(false, null);
+            }
+        }
+
+        private async Task InstallSingleClientAsync(string clientName)
+        {
+            if (_busy)
+            {
+                return;
+            }
+
+            SetBusy(true, "Installing " + clientName + "...");
+            try
+            {
+                InstallResult result = await InstallManager.InstallMissingAsync(
+                    Log,
+                    string.Equals(clientName, "Claude Code", StringComparison.OrdinalIgnoreCase),
+                    string.Equals(clientName, "Claude Desktop", StringComparison.OrdinalIgnoreCase),
+                    string.Equals(clientName, "Codex CLI", StringComparison.OrdinalIgnoreCase),
+                    string.Equals(clientName, "ChatGPT app", StringComparison.OrdinalIgnoreCase));
+                await RefreshStatusCoreAsync();
+                SelectInstalledClientRow(clientName);
+                SetOverall(
+                    result.Success ? clientName + " ready" : "Installation incomplete",
+                    result.Success ? Success : Warning);
+            }
+            catch (Exception ex)
+            {
+                Log("Installation failed: " + ex.Message);
+                MessageBox.Show(this, ex.Message, "Installation failed", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+            finally
+            {
+                SetBusy(false, null);
+            }
+        }
+
+        private void SelectInstalledClientRow(string clientName)
+        {
+            StatusDisplay row = null;
+            if (string.Equals(clientName, "Claude Code", StringComparison.OrdinalIgnoreCase))
+            {
+                row = _claudeCodeStatus;
+            }
+            else if (string.Equals(clientName, "Claude Desktop", StringComparison.OrdinalIgnoreCase))
+            {
+                row = _claudeDesktopStatus;
+            }
+            else if (string.Equals(clientName, "Codex CLI", StringComparison.OrdinalIgnoreCase))
+            {
+                row = _codexStatus;
+            }
+            else if (string.Equals(clientName, "ChatGPT app", StringComparison.OrdinalIgnoreCase))
+            {
+                row = _chatGptStatus;
+            }
+
+            if (row != null && row.Installed)
+            {
+                _updatingTargets = true;
+                try
+                {
+                    row.Selected = true;
+                }
+                finally
+                {
+                    _updatingTargets = false;
+                }
+                UpdateTargetControls();
+            }
+        }
+
         /// <summary>
         /// Detects which selected clients are missing, tells the customer, lets them tick what to
         /// install, installs it and refreshes the status. Returns false only when an install the
         /// customer asked for did not finish (a skipped install is not a failure).
         /// </summary>
-        private async Task<bool> OfferInstallAsync(bool wantClaude, bool wantCodex)
+        private async Task<bool> OfferInstallAsync(
+            bool wantClaudeCode,
+            bool wantClaudeDesktop,
+            bool wantCodexCli,
+            bool wantChatGpt)
         {
             ClientStatus status = await Task.Run(delegate { return SystemDetector.Detect(); });
             List<InstallChoice> missing = new List<InstallChoice>();
-            if (wantCodex && !status.CodexCli.Installed)
+            if (wantCodexCli && !status.CodexCli.Installed)
             {
                 missing.Add(new InstallChoice("Codex CLI", "Codex CLI (terminal) - downloaded automatically, no Node.js needed"));
             }
-            if (wantCodex && !status.ChatGptDesktop.Installed)
+            if (wantChatGpt && !status.ChatGptDesktop.Installed)
             {
                 missing.Add(new InstallChoice("ChatGPT app", "ChatGPT app with Codex mode - from the Microsoft Store"));
             }
-            if (wantClaude && !status.ClaudeCode.Installed)
+            if (wantClaudeCode && !status.ClaudeCode.Installed)
             {
                 missing.Add(new InstallChoice("Claude Code", "Claude Code (terminal)"));
             }
-            if (wantClaude && !status.ClaudeDesktop.Installed)
+            if (wantClaudeDesktop && !status.ClaudeDesktop.Installed)
             {
                 missing.Add(new InstallChoice("Claude Desktop", "Claude Desktop app"));
             }
@@ -858,16 +1282,21 @@ namespace NgHuyAPI
             }
             if (picked.Count == 0)
             {
-                Log("Installation skipped by the user. You can install later with the Install selected button.");
+                Log("Installation skipped by the user. You can install later with the Install button.");
                 return true;
             }
 
             InstallResult result = await InstallManager.InstallMissingAsync(
                 Log,
-                picked.Contains("Claude Code") || picked.Contains("Claude Desktop"),
+                picked.Contains("Claude Code"),
+                picked.Contains("Claude Desktop"),
                 picked.Contains("Codex CLI"),
                 picked.Contains("ChatGPT app"));
             await RefreshStatusCoreAsync();
+            foreach (string name in picked)
+            {
+                SelectInstalledClientRow(name);
+            }
             return result.Success;
         }
 
@@ -891,13 +1320,20 @@ namespace NgHuyAPI
             }
 
             SetBusy(true, "Restoring backup...");
+            bool restoredOk = false;
             try
             {
                 string restored = await Task.Run(delegate { return ConfigManager.RestoreLatestBackup(); });
                 Log("Restored: " + restored);
+                _loadedModelsKey = null;
+                _lastModels = null;
+                _targetsManuallyChanged = false;
+                ClearModels();
                 LoadExistingCredential();
+                LoadConfiguredModels();
                 await RefreshStatusCoreAsync();
                 SetOverall("Backup restored", Success);
+                restoredOk = true;
             }
             catch (Exception ex)
             {
@@ -907,6 +1343,11 @@ namespace NgHuyAPI
             finally
             {
                 SetBusy(false, null);
+            }
+
+            if (restoredOk && LooksLikeApiKey(_keyBox.Text.Trim()))
+            {
+                await AutoTestKeyAsync(true);
             }
         }
 
@@ -934,6 +1375,10 @@ namespace NgHuyAPI
             {
                 string backup = await Task.Run(delegate { return ConfigManager.ResetToDefault(); });
                 Log("NgHuy API configuration removed. Backup: " + backup);
+                _loadedModelsKey = null;
+                _lastModels = null;
+                _targetsManuallyChanged = false;
+                ClearModels();
                 _keyBox.Text = string.Empty;
                 SetKeyState("Not tested", Muted);
                 await RefreshStatusCoreAsync();
@@ -951,7 +1396,7 @@ namespace NgHuyAPI
             }
         }
 
-        private async Task RefreshStatusAsync()
+        private async Task RefreshStatusAsync(bool refreshModels)
         {
             if (_busy)
             {
@@ -968,15 +1413,30 @@ namespace NgHuyAPI
             {
                 SetBusy(false, null);
             }
+
+            if (refreshModels && LooksLikeApiKey(_keyBox.Text.Trim()))
+            {
+                await AutoTestKeyAsync(true);
+            }
         }
 
         private async Task RefreshStatusCoreAsync()
         {
             ClientStatus status = await Task.Run(delegate { return SystemDetector.Detect(); });
+            _lastDetection = status;
             SetDetection(_claudeCodeStatus, status.ClaudeCode);
             SetDetection(_codexStatus, status.CodexCli);
             SetDetection(_claudeDesktopStatus, status.ClaudeDesktop);
             SetDetection(_chatGptStatus, status.ChatGptDesktop);
+
+            bool anyMissing = !status.CodexCli.Installed ||
+                              !status.ChatGptDesktop.Installed ||
+                              (ClaudeEnabled && (!status.ClaudeCode.Installed || !status.ClaudeDesktop.Installed));
+            bool noneInstalled = !status.CodexCli.Installed &&
+                                 !status.ChatGptDesktop.Installed &&
+                                 (!ClaudeEnabled || (!status.ClaudeCode.Installed && !status.ClaudeDesktop.Installed));
+            UpdateClientActionsBar(anyMissing, noneInstalled);
+            SyncAutoSelection();
 
             bool claude = ConfigManager.IsClaudeConfigured();
             bool codex = ConfigManager.IsCodexConfigured();
@@ -1010,6 +1470,24 @@ namespace NgHuyAPI
             }
         }
 
+        private void UpdateClientActionsBar(bool anyMissing, bool noneInstalled)
+        {
+            if (_clientActionsBar == null || _installMissingClientsButton == null)
+            {
+                return;
+            }
+            _installMissingClientsButton.Text = noneInstalled ? "Install tools" : "Install missing";
+            _installMissingClientsButton.Visible = anyMissing;
+            _clientActionsBar.ColumnStyles[0].Width = anyMissing ? 50F : 0F;
+            _clientActionsBar.ColumnStyles[1].Width = anyMissing ? 50F : 100F;
+        }
+
+        private void ClearModels()
+        {
+            _claudeModel.Items.Clear();
+            _codexModel.Items.Clear();
+        }
+
         private void PopulateModels(IEnumerable<string> models)
         {
             string oldClaude = Convert.ToString(_claudeModel.SelectedItem);
@@ -1018,6 +1496,51 @@ namespace NgHuyAPI
 
             FillCombo(_claudeModel, ModelSelector.ClaudeModels(source), oldClaude, ModelSelector.PickClaude(source));
             FillCombo(_codexModel, ModelSelector.CodexModels(source), oldCodex, ModelSelector.PickCodex(source));
+        }
+
+        private void SyncAutoSelection()
+        {
+            if (_targetsManuallyChanged)
+            {
+                UpdateTargetControls();
+                return;
+            }
+
+            bool claudeAllowed = ClaudeEnabled &&
+                                 (_lastModels == null || ModelSelector.ClaudeModels(_lastModels).Count > 0);
+            bool codexAllowed = _lastModels == null || ModelSelector.CodexModels(_lastModels).Count > 0;
+
+            bool selectClaudeCode = claudeAllowed;
+            bool selectClaudeDesktop = claudeAllowed;
+            if (claudeAllowed && _lastDetection != null &&
+                (_lastDetection.ClaudeCode.Installed || _lastDetection.ClaudeDesktop.Installed))
+            {
+                selectClaudeCode = _lastDetection.ClaudeCode.Installed;
+                selectClaudeDesktop = _lastDetection.ClaudeDesktop.Installed;
+            }
+
+            bool selectCodexCli = codexAllowed;
+            bool selectChatGpt = codexAllowed;
+            if (codexAllowed && _lastDetection != null &&
+                (_lastDetection.CodexCli.Installed || _lastDetection.ChatGptDesktop.Installed))
+            {
+                selectCodexCli = _lastDetection.CodexCli.Installed;
+                selectChatGpt = _lastDetection.ChatGptDesktop.Installed;
+            }
+
+            _updatingTargets = true;
+            try
+            {
+                _claudeCodeStatus.Selected = selectClaudeCode;
+                _claudeDesktopStatus.Selected = selectClaudeDesktop;
+                _codexStatus.Selected = selectCodexCli;
+                _chatGptStatus.Selected = selectChatGpt;
+            }
+            finally
+            {
+                _updatingTargets = false;
+            }
+            UpdateTargetControls();
         }
 
         private static void FillCombo(ComboBox combo, List<string> values, string oldValue, string preferred)
@@ -1078,14 +1601,25 @@ namespace NgHuyAPI
         private void SetBusy(bool busy, string state)
         {
             _busy = busy;
+            if (busy)
+            {
+                _modelLoadVersion++;
+                if (_modelLoadTimer != null)
+                {
+                    _modelLoadTimer.Stop();
+                }
+            }
             _progress.Visible = busy;
             _restoreButton.Enabled = !busy;
             _resetButton.Enabled = !busy;
             _refreshButton.Enabled = !busy;
+            _installMissingClientsButton.Enabled = !busy;
             _keyBox.Enabled = !busy;
             _showKey.Enabled = !busy;
-            _setupClaude.Enabled = !busy;
-            _setupCodex.Enabled = !busy;
+            _claudeCodeStatus.SetControlsEnabled(!busy);
+            _codexStatus.SetControlsEnabled(!busy);
+            _claudeDesktopStatus.SetControlsEnabled(!busy);
+            _chatGptStatus.SetControlsEnabled(!busy);
             _installMissing.Enabled = !busy;
             UpdateTargetControls();
             UseWaitCursor = busy;
@@ -1097,17 +1631,50 @@ namespace NgHuyAPI
 
         private void UpdateTargetControls()
         {
-            bool hasTarget = _setupClaude.Checked || _setupCodex.Checked;
-            _claudeModel.Enabled = !_busy && _setupClaude.Checked;
-            _codexModel.Enabled = !_busy && _setupCodex.Checked;
+            bool setupClaude = SelectedClaude;
+            bool setupCodex = SelectedCodex;
+            bool hasTarget = setupClaude || setupCodex;
+            _claudeModel.Enabled = !_busy && setupClaude;
+            _codexModel.Enabled = !_busy && setupCodex;
             _setupButton.Enabled = !_busy && hasTarget;
             _testButton.Enabled = !_busy && hasTarget;
             _installButton.Enabled = !_busy && hasTarget;
+            if (_selectedTargetsLabel != null)
+            {
+                List<string> names = new List<string>();
+                if (SelectedClaudeCode)
+                {
+                    names.Add("Claude Code");
+                }
+                if (SelectedCodexCli)
+                {
+                    names.Add("Codex CLI");
+                }
+                if (SelectedClaudeDesktop)
+                {
+                    names.Add("Claude Desktop");
+                }
+                if (SelectedChatGpt)
+                {
+                    names.Add("ChatGPT app");
+                }
+
+                if (names.Count > 0)
+                {
+                    _selectedTargetsLabel.Text = "Set up: " + string.Join(", ", names.ToArray());
+                    _selectedTargetsLabel.ForeColor = Ink;
+                }
+                else
+                {
+                    _selectedTargetsLabel.Text = "Set up: None - tick tools in Clients on the left";
+                    _selectedTargetsLabel.ForeColor = Warning;
+                }
+            }
         }
 
         private static string NothingSelectedMessage
         {
-            get { return ClaudeEnabled ? "Select Claude, Codex, or both first." : "Select Codex first."; }
+            get { return "Tick at least one tool in Clients on the left first."; }
         }
 
         private void SetKeyState(string text, Color color)
@@ -1130,7 +1697,7 @@ namespace NgHuyAPI
 
         private static void SetDetection(StatusDisplay display, DetectionItem item)
         {
-            display.SetValue(item.DisplayValue, item.Installed ? Success : Neutral);
+            display.SetStatus(item, item.Installed ? Success : Neutral);
         }
 
         private void Log(string message)
@@ -1346,8 +1913,15 @@ namespace NgHuyAPI
 
     internal sealed class StatusDisplay : Panel
     {
-        private readonly Label _value;
+        private readonly CheckBox _select;
         private readonly Panel _indicator;
+        private readonly Label _title;
+        private readonly Label _value;
+        private readonly Button _installButton;
+        private bool _installed;
+
+        internal event EventHandler SelectionChanged;
+        internal event EventHandler InstallRequested;
 
         internal StatusDisplay(string name)
         {
@@ -1355,37 +1929,140 @@ namespace NgHuyAPI
             Margin = new Padding(0);
             BackColor = Color.White;
 
+            _select = new CheckBox();
+            _select.AutoSize = false;
+            _select.Size = new Size(18, 18);
+            _select.Location = new Point(0, 19);
+            _select.Checked = true;
+            _select.Cursor = Cursors.Hand;
+            _select.CheckedChanged += delegate
+            {
+                EventHandler handler = SelectionChanged;
+                if (handler != null)
+                {
+                    handler(this, EventArgs.Empty);
+                }
+            };
+            Controls.Add(_select);
+
             _indicator = new Panel();
             _indicator.Size = new Size(8, 8);
-            _indicator.Location = new Point(1, 23);
+            _indicator.Location = new Point(22, 24);
             _indicator.BackColor = Color.FromArgb(137, 143, 146);
             Controls.Add(_indicator);
 
-            Label title = new Label();
-            title.AutoEllipsis = true;
-            title.Location = new Point(19, 7);
-            title.Size = new Size(206, 19);
-            title.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
-            title.Font = new Font("Segoe UI Semibold", 8.7F, FontStyle.Bold, GraphicsUnit.Point);
-            title.ForeColor = Color.FromArgb(47, 51, 53);
-            title.Text = name;
-            Controls.Add(title);
+            _installButton = new Button();
+            _installButton.Text = "Install";
+            _installButton.Cursor = Cursors.Hand;
+            _installButton.FlatStyle = FlatStyle.Flat;
+            _installButton.Font = new Font("Segoe UI Semibold", 8F, FontStyle.Bold, GraphicsUnit.Point);
+            _installButton.UseVisualStyleBackColor = false;
+            _installButton.BackColor = Color.FromArgb(249, 249, 248);
+            _installButton.ForeColor = Color.FromArgb(32, 35, 37);
+            _installButton.FlatAppearance.BorderColor = Color.FromArgb(177, 182, 184);
+            _installButton.FlatAppearance.BorderSize = 1;
+            _installButton.FlatAppearance.MouseOverBackColor = Color.FromArgb(238, 240, 240);
+            _installButton.Size = new Size(58, 26);
+            _installButton.Visible = false;
+            _installButton.Click += delegate
+            {
+                EventHandler handler = InstallRequested;
+                if (handler != null)
+                {
+                    handler(this, EventArgs.Empty);
+                }
+            };
+            Controls.Add(_installButton);
+
+            _title = new Label();
+            _title.AutoEllipsis = true;
+            _title.Font = new Font("Segoe UI Semibold", 8.7F, FontStyle.Bold, GraphicsUnit.Point);
+            _title.ForeColor = Color.FromArgb(47, 51, 53);
+            _title.Text = name;
+            _title.Cursor = Cursors.Hand;
+            _title.Click += delegate { ToggleSelection(); };
+            Controls.Add(_title);
 
             _value = new Label();
             _value.AutoEllipsis = true;
-            _value.Location = new Point(19, 28);
-            _value.Size = new Size(206, 18);
-            _value.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
             _value.Font = new Font("Segoe UI", 8F, FontStyle.Regular, GraphicsUnit.Point);
             _value.ForeColor = Color.FromArgb(101, 108, 112);
             _value.Text = "Checking...";
+            _value.Cursor = Cursors.Hand;
+            _value.Click += delegate { ToggleSelection(); };
             Controls.Add(_value);
+
+            LayoutChildren();
         }
 
-        internal void SetValue(string value, Color indicator)
+        internal bool Selected
         {
-            _value.Text = value;
+            get { return _select.Checked; }
+            set { _select.Checked = value; }
+        }
+
+        internal bool Installed
+        {
+            get { return _installed; }
+        }
+
+        internal void SetControlsEnabled(bool enabled)
+        {
+            _select.Enabled = enabled;
+            _installButton.Enabled = enabled;
+        }
+
+        internal void SetStatus(DetectionItem item, Color indicator)
+        {
+            _installed = item != null && item.Installed;
+            _value.Text = item == null ? "Unknown" : item.DisplayValue;
             _indicator.BackColor = indicator;
+            _installButton.Visible = !_installed;
+            LayoutChildren();
+        }
+
+        private void ToggleSelection()
+        {
+            if (_select.Enabled)
+            {
+                _select.Checked = !_select.Checked;
+            }
+        }
+
+        protected override void OnLayout(LayoutEventArgs levent)
+        {
+            base.OnLayout(levent);
+            LayoutChildren();
+        }
+
+        private void LayoutChildren()
+        {
+            if (_title == null || _value == null || _installButton == null)
+            {
+                return;
+            }
+
+            int h = Height > 0 ? Height : 56;
+            int w = Width > 0 ? Width : 268;
+            int textLeft = 36;
+            int rightEdge = w;
+
+            _select.Location = new Point(0, Math.Max(0, (h - _select.Height) / 2));
+            _indicator.Location = new Point(22, Math.Max(0, (h - _indicator.Height) / 2));
+
+            if (_installButton.Visible)
+            {
+                _installButton.Location = new Point(
+                    Math.Max(textLeft, w - _installButton.Width),
+                    Math.Max(0, (h - _installButton.Height) / 2));
+                rightEdge = _installButton.Left - 6;
+            }
+
+            int textWidth = Math.Max(40, rightEdge - textLeft);
+            _title.Location = new Point(textLeft, 7);
+            _title.Size = new Size(textWidth, 19);
+            _value.Location = new Point(textLeft, 28);
+            _value.Size = new Size(textWidth, 18);
         }
 
         protected override void OnPaint(PaintEventArgs e)

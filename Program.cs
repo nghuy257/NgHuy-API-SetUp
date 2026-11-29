@@ -13,8 +13,8 @@ using System.Windows.Forms;
 [assembly: AssemblyCompany("NgHuy API")]
 [assembly: AssemblyProduct("NgHuy API")]
 [assembly: AssemblyCopyright("Copyright 2026")]
-[assembly: AssemblyVersion("1.2.2.0")]
-[assembly: AssemblyFileVersion("1.2.2.0")]
+[assembly: AssemblyVersion("1.2.3.0")]
+[assembly: AssemblyFileVersion("1.2.3.0")]
 
 namespace NgHuyAPI
 {

@@ -912,13 +912,26 @@ namespace NgHuyAPI
             bool configureClaude,
             bool configureCodex)
         {
+            return Apply(key, claudeModel, codexModel, availableModels, configureClaude, configureClaude, configureCodex);
+        }
+
+        internal static ApplyResult Apply(
+            string key,
+            string claudeModel,
+            string codexModel,
+            IEnumerable<string> availableModels,
+            bool configureClaudeCode,
+            bool configureClaudeDesktop,
+            bool configureCodex)
+        {
+            bool configureClaude = configureClaudeCode || configureClaudeDesktop;
             if (string.IsNullOrWhiteSpace(key))
             {
                 throw new ArgumentException("API key is required.");
             }
             if (!configureClaude && !configureCodex)
             {
-                throw new ArgumentException("Select Claude, Codex, or both.");
+                throw new ArgumentException("Select at least one client to configure.");
             }
             if (configureClaude && string.IsNullOrWhiteSpace(claudeModel))
             {
@@ -935,9 +948,12 @@ namespace NgHuyAPI
             try
             {
                 CredentialStore.Save(key);
-                if (configureClaude)
+                if (configureClaudeCode)
                 {
                     WriteClaudeSettings(installedExe, claudeModel, availableModels);
+                }
+                if (configureClaudeDesktop)
+                {
                     WriteClaudeDesktopLocalConfig(installedExe, claudeModel, availableModels);
                 }
                 if (configureCodex)
@@ -965,12 +981,12 @@ namespace NgHuyAPI
                     applyError);
             }
 
-            bool managedOverride = configureClaude && HasManagedClaudeConnection();
+            bool managedOverride = configureClaudeDesktop && HasManagedClaudeConnection();
             return new ApplyResult
             {
                 BackupDirectory = backup,
                 InstalledExecutable = installedExe,
-                ClaudeDesktopMessage = !configureClaude
+                ClaudeDesktopMessage = !configureClaudeDesktop
                     ? "not selected"
                     : managedOverride
                         ? "Local configuration written, but an existing managed policy overrides it."
@@ -2270,10 +2286,20 @@ namespace NgHuyAPI
             bool installCodexCli,
             bool installChatGptApp)
         {
+            return await InstallMissingAsync(report, installClaude, installClaude, installCodexCli, installChatGptApp).ConfigureAwait(false);
+        }
+
+        internal static async Task<InstallResult> InstallMissingAsync(
+            Action<string> report,
+            bool installClaudeCode,
+            bool installClaudeDesktop,
+            bool installCodexCli,
+            bool installChatGptApp)
+        {
             InstallResult summary = new InstallResult { Success = true };
             ClientStatus before = await Task.Run(delegate { return SystemDetector.Detect(); });
 
-            if (installClaude && !before.ClaudeCode.Installed)
+            if (installClaudeCode && !before.ClaudeCode.Installed)
             {
                 await InstallWinget(
                     "Claude Code",
@@ -2281,7 +2307,7 @@ namespace NgHuyAPI
                     report,
                     summary);
             }
-            else if (installClaude)
+            else if (installClaudeCode)
             {
                 AddMessage(summary, report, "Claude Code is already installed.");
             }
@@ -2291,7 +2317,7 @@ namespace NgHuyAPI
                 await EnsureCodexCliAsync(before.CodexCli, report, summary);
             }
 
-            if (installClaude && !before.ClaudeDesktop.Installed)
+            if (installClaudeDesktop && !before.ClaudeDesktop.Installed)
             {
                 await InstallWinget(
                     "Claude Desktop",
@@ -2299,7 +2325,7 @@ namespace NgHuyAPI
                     report,
                     summary);
             }
-            else if (installClaude)
+            else if (installClaudeDesktop)
             {
                 AddMessage(summary, report, "Claude Desktop is already installed.");
             }

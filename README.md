@@ -5,9 +5,9 @@ Công cụ thiết lập **NgHuy API** cho Claude Code, Claude Desktop, Codex CL
 ## Cách sử dụng
 
 1. [Tải NgHuyAPI.exe](https://github.com/nghuy257/NgHuy-API-SetUp/releases/latest/download/NgHuyAPI.exe).
-2. Mở file vừa tải và dán **API key** của `api.nghuy.tech` vào ô **API key**.
-3. Bấm **Test key**: ứng dụng kiểm tra key, tải danh sách model, báo app nào chưa cài (Codex CLI, app ChatGPT, Claude Code, Claude Desktop) và cho bạn chọn cài cái nào.
-4. Tick **Codex / Claude** tùy key, chọn model tương ứng, bấm **Set up selected** và chờ thông báo hoàn tất.
+2. Mở file vừa tải và dán **API key** của `api.nghuy.tech` vào ô **API key** — ứng dụng sẽ tự động kiểm tra key, tải danh sách model và hiển thị gói / số dư / hạn dùng (không cần bấm **Test key**).
+3. Trong mục **Clients** bên trái, kiểm tra các công cụ đã cài; công cụ nào chưa có sẽ hiện nút **Install** (hoặc **Install missing** / **Install tools**) để bấm cài trực tiếp. Tích chọn đúng các công cụ bạn muốn thiết lập (**Claude Code**, **Codex CLI**, **Claude Desktop**, **ChatGPT app**).
+4. Chọn model tương ứng, bấm **Set up selected** và chờ thông báo hoàn tất.
 5. Mở app ChatGPT (Codex mode), gõ `codex` hoặc `claude` trong terminal mới, hoặc mở Claude Desktop để dùng.
 
 Ứng dụng kiểm tra key, cho chọn model có sẵn theo key (GPT, Gemini hoặc Claude), cài thành phần còn thiếu và hiển thị gói / số dư / hạn dùng nếu gateway hỗ trợ. **Chỉ nhận API key trực tiếp, không dùng mã CDK.**
